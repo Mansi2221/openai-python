@@ -1229,3 +1229,57 @@ def _make_raw_stream_snapshot_request(
 
     if live:
         client.close()
+
+
+def test_strict_tool_arguments_whitespace_prefix_does_not_crash() -> None:
+    """Regression for #4308: a strict tool-call chunk starting with whitespace
+    must not raise ``ValueError: EOF while parsing a value``.
+    """
+
+    class GetWeatherArgs(BaseModel):
+        city: str
+
+    state = ChatCompletionStreamState(input_tools=[openai.pydantic_function_tool(GetWeatherArgs)])
+
+    role_chunk = model_parse(
+        ChatCompletionChunk,
+        {
+            "id": "chatcmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "gpt-4o-2024-08-06",
+            "choices": [{"index": 0, "delta": {"role": "assistant"}, "finish_reason": None}],
+        },
+    )
+    whitespace_chunk = model_parse(
+        ChatCompletionChunk,
+        {
+            "id": "chatcmpl-1",
+            "object": "chat.completion.chunk",
+            "created": 0,
+            "model": "gpt-4o-2024-08-06",
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "GetWeatherArgs", "arguments": " "},
+                            }
+                        ]
+                    },
+                    "finish_reason": None,
+                }
+            ],
+        },
+    )
+
+    list(state.handle_chunk(role_chunk))
+    list(state.handle_chunk(whitespace_chunk))
+    snapshot = state.current_completion_snapshot
+    tool_call = (snapshot.choices[0].message.tool_calls or [])[0]
+    assert tool_call.function.arguments == " "
+    assert tool_call.function.parsed_arguments is None
